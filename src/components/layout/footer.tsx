@@ -88,12 +88,13 @@ export default function Footer() {
               Data retention and deletion
             </h3>
             <p>
-              Clear resume data in the app or clear this site's browser data to
-              remove locally stored resume information. Redis quota counters
-              expire after 24 hours, and concurrency locks expire after up to 60
-              seconds. Clearing browser data does not delete information already
-              sent to Gemini or records retained by service providers under
-              their policies.
+              Resume data is cleared 6 hours after your last edit while the app
+              is open, or the next time you open the app after that period. You
+              can clear it sooner using Clear resume or by clearing this site's
+              browser data. Redis quota counters expire after 24 hours, and
+              concurrency locks expire after up to 60 seconds. Clearing browser
+              data does not delete information already sent to Gemini or records
+              retained by service providers under their policies.
             </p>
           </section>
 

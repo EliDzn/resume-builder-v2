@@ -16,6 +16,7 @@ const OBJECT_STORE_NAME = "resume-storage";
 const STORAGE_KEY = "resume-builder-storage";
 const HISTORY_LIMIT = 20;
 const TYPING_HISTORY_DELAY = 750;
+const RESUME_EXPIRY_MS = 6 * 60 * 60 * 1000;
 
 type HistoryMode = "typing" | "discrete";
 
@@ -24,6 +25,7 @@ type ResumeStore = ResumeData & {
   past: ResumeData[];
   future: ResumeData[];
   customSkillOptions: CustomSkillOptions;
+  lastEditedAt: number | null;
 
   updateFontFamily: (fontFamily: ResumeFont) => void;
   updatePersonal: (changes: Partial<PersonalInfo>) => void;
@@ -33,7 +35,7 @@ type ResumeStore = ResumeData & {
   clearResume: () => void;
   undo: () => void;
   redo: () => void;
-
+  checkResumeExpiry: () => void;
   addExperience: () => void;
   updateExperience: (
     id: string,
@@ -238,12 +240,47 @@ export const useResumeStore = create<ResumeStore>()(
     (set) => {
       let typingTimer: ReturnType<typeof setTimeout> | undefined;
       let typingGroupOpen = false;
+      let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const clearExpiryTimer = () => {
+        if (expiryTimer) {
+          clearTimeout(expiryTimer);
+          expiryTimer = undefined;
+        }
+      };
+
+      const clearExpiredResume = () => {
+        clearExpiryTimer();
+        set({
+          ...createInitialResumeData(),
+          lastEditedAt: null,
+          past: [],
+          future: [],
+          customSkillOptions: createEmptyCustomSkillOptions()
+        });
+      };
+
+      const scheduleExpiry = (lastEditedAt: number) => {
+        clearExpiryTimer();
+
+        const remaining = lastEditedAt + RESUME_EXPIRY_MS - Date.now();
+
+        if (remaining <= 0) {
+          clearExpiredResume();
+          return;
+        }
+
+        expiryTimer = setTimeout(clearExpiredResume, remaining);
+      };
 
       const updateResume = (
         updater: (resume: ResumeData) => ResumeData,
         historyMode: HistoryMode = "discrete",
         additionalState: Partial<ResumeStore> = {}
-      ) =>
+      ) => {
+        const lastEditedAt = Date.now();
+        let changed = false;
+
         set((state) => {
           const currentResume = getResumeData(state);
           const nextResume = updater(currentResume);
@@ -255,6 +292,8 @@ export const useResumeStore = create<ResumeStore>()(
             return state;
           }
 
+          changed = true;
+
           let nextPast = state.past;
 
           if (historyMode === "discrete" || !typingGroupOpen) {
@@ -264,9 +303,7 @@ export const useResumeStore = create<ResumeStore>()(
           if (historyMode === "typing") {
             typingGroupOpen = true;
 
-            if (typingTimer) {
-              clearTimeout(typingTimer);
-            }
+            if (typingTimer) clearTimeout(typingTimer);
 
             typingTimer = setTimeout(() => {
               typingGroupOpen = false;
@@ -284,10 +321,14 @@ export const useResumeStore = create<ResumeStore>()(
           return {
             ...nextResume,
             ...additionalState,
+            lastEditedAt,
             past: nextPast,
             future: []
           };
         });
+
+        if (changed) scheduleExpiry(lastEditedAt);
+      };
 
       const closeTypingGroup = () => {
         typingGroupOpen = false;
@@ -301,6 +342,7 @@ export const useResumeStore = create<ResumeStore>()(
       return {
         ...createInitialResumeData(),
         hasHydrated: false,
+        lastEditedAt: null,
         past: [],
         future: [],
         customSkillOptions: createEmptyCustomSkillOptions(),
@@ -333,6 +375,9 @@ export const useResumeStore = create<ResumeStore>()(
           const skill = value.trim();
           if (!skill) return;
 
+          const lastEditedAt = Date.now();
+          let changed = false;
+
           set((state) => {
             const options = state.customSkillOptions[category];
 
@@ -342,13 +387,18 @@ export const useResumeStore = create<ResumeStore>()(
               return state;
             }
 
+            changed = true;
+
             return {
               customSkillOptions: {
                 ...state.customSkillOptions,
                 [category]: [...options, skill]
-              }
+              },
+              lastEditedAt
             };
           });
+
+          if (changed) scheduleExpiry(lastEditedAt);
         },
 
         replaceResume: (resume) => updateResume(() => resume),
@@ -358,18 +408,41 @@ export const useResumeStore = create<ResumeStore>()(
             customSkillOptions: createEmptyCustomSkillOptions()
           }),
 
+        checkResumeExpiry: () => {
+          const storedLastEditedAt = useResumeStore.getState().lastEditedAt;
+          const lastEditedAt =
+            typeof storedLastEditedAt === "number" &&
+            Number.isFinite(storedLastEditedAt)
+              ? storedLastEditedAt
+              : Date.now();
+
+          if (lastEditedAt !== storedLastEditedAt) {
+            set({ lastEditedAt });
+          }
+
+          if (lastEditedAt + RESUME_EXPIRY_MS <= Date.now()) {
+            clearExpiredResume();
+          } else {
+            scheduleExpiry(lastEditedAt);
+          }
+        },
+
         undo: () => {
           closeTypingGroup();
+
+          const lastEditedAt = Date.now();
+          let changed = false;
 
           set((state) => {
             const previous = state.past[state.past.length - 1];
 
-            if (!previous) {
-              return state;
-            }
+            if (!previous) return state;
+
+            changed = true;
 
             return {
               ...previous,
+              lastEditedAt,
               past: state.past.slice(0, -1),
               future: [getResumeData(state), ...state.future].slice(
                 0,
@@ -377,24 +450,32 @@ export const useResumeStore = create<ResumeStore>()(
               )
             };
           });
+
+          if (changed) scheduleExpiry(lastEditedAt);
         },
 
         redo: () => {
           closeTypingGroup();
 
+          const lastEditedAt = Date.now();
+          let changed = false;
+
           set((state) => {
             const next = state.future[0];
 
-            if (!next) {
-              return state;
-            }
+            if (!next) return state;
+
+            changed = true;
 
             return {
               ...next,
+              lastEditedAt,
               past: [...state.past, getResumeData(state)].slice(-HISTORY_LIMIT),
               future: state.future.slice(1)
             };
           });
+
+          if (changed) scheduleExpiry(lastEditedAt);
         },
 
         addExperience: () =>
@@ -579,10 +660,11 @@ export const useResumeStore = create<ResumeStore>()(
     {
       name: STORAGE_KEY,
       storage: createJSONStorage(() => indexedDbStorage),
-      version: 4,
+      version: 5,
       partialize: (state) => ({
         ...getResumeData(state),
-        customSkillOptions: state.customSkillOptions
+        customSkillOptions: state.customSkillOptions,
+        lastEditedAt: state.lastEditedAt
       }),
       migrate: (persistedState) => {
         const state = persistedState as Omit<
@@ -592,6 +674,7 @@ export const useResumeStore = create<ResumeStore>()(
           personal?: Partial<PersonalInfo>;
           skills?: Partial<Record<keyof ResumeSkills, unknown>>;
           customSkillOptions?: Partial<Record<keyof ResumeSkills, unknown>>;
+          lastEditedAt?: number | null;
         };
 
         const toSkillArray = (value: unknown): string[] => {
@@ -625,10 +708,16 @@ export const useResumeStore = create<ResumeStore>()(
             frontend: toSkillArray(state.customSkillOptions?.frontend),
             backend: toSkillArray(state.customSkillOptions?.backend),
             tools: toSkillArray(state.customSkillOptions?.tools)
-          }
+          },
+          lastEditedAt:
+            typeof state.lastEditedAt === "number" &&
+            Number.isFinite(state.lastEditedAt)
+              ? state.lastEditedAt
+              : Date.now()
         };
       },
       onRehydrateStorage: () => () => {
+        useResumeStore.getState().checkResumeExpiry();
         useResumeStore.setState({ hasHydrated: true });
       }
     }

@@ -81,7 +81,8 @@ const initialState = {
     tools: []
   },
   past: [],
-  future: []
+  future: [],
+  lastEditedAt: null
 };
 
 async function waitForHydration() {
@@ -109,6 +110,7 @@ describe("resume store", () => {
 
   afterEach(() => {
     vi.clearAllTimers();
+    vi.useRealTimers();
   });
 
   it("clears resume data and custom skill options", () => {
@@ -220,5 +222,47 @@ describe("resume store", () => {
 
     expect(personal.fullName).toBe("Jane Doe");
     expect(personal.portfolio).toBe("");
+  });
+
+  it("expires resume data 6 hours after the latest edit", async () => {
+    vi.useFakeTimers();
+
+    useResumeStore.getState().updatePersonal({ fullName: "Jane Doe" });
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000);
+    expect(useResumeStore.getState().personal.fullName).toBe("Jane Doe");
+
+    useResumeStore.getState().updatePersonal({ email: "jane@example.com" });
+
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000 - 1);
+    expect(useResumeStore.getState().personal.fullName).toBe("Jane Doe");
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(useResumeStore.getState().personal.fullName).toBe("");
+    expect(useResumeStore.getState().personal.email).toBe("");
+    expect(useResumeStore.getState().lastEditedAt).toBeNull();
+  });
+
+  it("clears saved resume data on hydration when its 6-hour window expired", async () => {
+    vi.useFakeTimers();
+
+    mocks.storage.getItem.mockResolvedValueOnce({
+      version: 5,
+      state: {
+        ...initialState,
+        personal: {
+          ...initialState.personal,
+          fullName: "Jane Doe"
+        },
+        lastEditedAt: Date.now() - 6 * 60 * 60 * 1000 - 1
+      }
+    });
+
+    await useResumeStore.persist.rehydrate();
+
+    expect(useResumeStore.getState().personal.fullName).toBe("");
+    expect(useResumeStore.getState().lastEditedAt).toBeNull();
+    expect(useResumeStore.getState().hasHydrated).toBe(true);
   });
 });
